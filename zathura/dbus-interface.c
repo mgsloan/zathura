@@ -639,3 +639,75 @@ int zathura_dbus_synctex_position(const char* filename, const char* input_file, 
 
   return iterate_instances_call_synctex_view(filename, input_file, line, column, hint);
 }
+
+static bool call_goto_existing(GDBusConnection* connection, const char* filename, const char* name, int page) {
+  g_autoptr(GError) error = NULL;
+  g_autoptr(GVariant) vfilename =
+      g_dbus_connection_call_sync(connection, name, DBUS_OBJPATH, "org.freedesktop.DBus.Properties", "Get",
+                                  g_variant_new("(ss)", DBUS_INTERFACE, "filename"), G_VARIANT_TYPE("(v)"),
+                                  G_DBUS_CALL_FLAGS_NONE, TIMEOUT, NULL, &error);
+  if (vfilename == NULL) {
+    girara_error("Failed to query 'filename' property from '%s': %s", name, error->message);
+    return false;
+  }
+
+  g_autoptr(GVariant) tmp = NULL;
+  g_variant_get(vfilename, "(v)", &tmp);
+  g_autofree gchar* remote_filename = g_variant_dup_string(tmp, NULL);
+  girara_debug("Filename from '%s': %s", name, remote_filename);
+
+  if (g_strcmp0(filename, remote_filename) != 0) {
+    return false;
+  }
+
+  /* The instance already has the document open. Only change the page when one
+   * was requested; otherwise leave the existing instance untouched. */
+  if (page >= 0) {
+    g_autoptr(GVariant) ret = g_dbus_connection_call_sync(
+        connection, name, DBUS_OBJPATH, DBUS_INTERFACE, "GotoPage", g_variant_new("(u)", (guint)page),
+        G_VARIANT_TYPE("(b)"), G_DBUS_CALL_FLAGS_NONE, TIMEOUT, NULL, &error);
+    if (ret == NULL) {
+      girara_error("Failed to run GotoPage on '%s': %s", name, error->message);
+      return false;
+    }
+  }
+
+  return true;
+}
+
+int zathura_dbus_goto_existing(const char* filename, int page) {
+  if (filename == NULL) {
+    return -1;
+  }
+
+  g_autoptr(GError) error               = NULL;
+  g_autoptr(GDBusConnection) connection = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, &error);
+  if (connection == NULL) {
+    girara_error("Could not connect to session bus: %s", error->message);
+    return -1;
+  }
+
+  g_autoptr(GVariant) vnames = g_dbus_connection_call_sync(
+      connection, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "ListNames", NULL,
+      G_VARIANT_TYPE("(as)"), G_DBUS_CALL_FLAGS_NONE, TIMEOUT, NULL, &error);
+  if (vnames == NULL) {
+    girara_error("Could not list available names: %s", error->message);
+    return -1;
+  }
+
+  g_autoptr(GVariantIter) iter = NULL;
+  g_variant_get(vnames, "(as)", &iter);
+
+  gchar* name    = NULL;
+  bool found_one = false;
+  while (found_one == false && g_variant_iter_loop(iter, "s", &name)) {
+    if (!g_str_has_prefix(name, "org.pwmt.zathura.PID")) {
+      continue;
+    }
+    girara_debug("Found name: %s", name);
+
+    found_one = call_goto_existing(connection, filename, name, page);
+  }
+
+  return found_one ? 1 : 0;
+}

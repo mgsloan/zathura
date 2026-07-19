@@ -54,4 +54,18 @@ void zathura_dbus_edit(zathura_t* zathura, unsigned int page, unsigned int x, un
  */
 int zathura_dbus_synctex_position(const char* filename, const char* input_file, int line, int column, pid_t hint);
 
+/**
+ * Look for a running zathura instance that already has filename open. If one is
+ * found and page is non-negative, navigate it to that (0-based) page. This lets
+ * a fresh invocation reuse an existing instance instead of opening another
+ * window for the same document.
+ *
+ * @param filename path of the document
+ * @param page 0-based page to navigate to, or a negative value to leave the
+ *             existing instance on its current page
+ * @return 1 if an instance already has the document open, 0 if none does, -1 on
+ *         error
+ */
+int zathura_dbus_goto_existing(const char* filename, int page);
+
 #endif

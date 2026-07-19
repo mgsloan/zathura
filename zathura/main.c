@@ -22,9 +22,12 @@
 #ifdef WITH_LANDLOCK
 #include "landlock.h"
 #endif
+/* D-Bus is used to talk to already-running instances; the sandbox disables it. */
+#ifndef WITH_SANDBOX
+#include "dbus-interface.h"
+#endif
 /* SyncTeX needs D-Bus, which the sandbox disables, so it is unavailable there. */
 #if defined(WITH_SYNCTEX) && !defined(WITH_SANDBOX)
-#include "dbus-interface.h"
 #include "synctex.h"
 #endif
 
@@ -408,6 +411,26 @@ GIRARA_VISIBLE int main(int argc, char* argv[]) {
       return -1;
     }
   }
+
+#ifndef WITH_SANDBOX
+  /* If the requested document is already open in another instance, forward to
+   * it and change its page instead of opening a second window for the same
+   * file. Only plain page navigation is forwarded; richer requests (search,
+   * bookmark, mode, synctex) still get their own window so their options are
+   * honored, and stdin ("-") can never match an already-open path. */
+  if (file_idx != 0 && g_strcmp0(argv[file_idx], "-") != 0 && bookmark_name == NULL && search_string == NULL &&
+      mode == NULL && synctex_fwd == NULL) {
+    g_autoptr(GFile) file      = g_file_new_for_commandline_arg(argv[file_idx]);
+    g_autofree gchar* real_path = file != NULL ? g_file_get_path(file) : NULL;
+    if (real_path != NULL) {
+      const int target_page = page_number > 0 ? page_number - 1 : -1;
+      if (zathura_dbus_goto_existing(real_path, target_page) == 1) {
+        girara_debug("Document '%s' already open; forwarded to the running instance.", real_path);
+        return 0;
+      }
+    }
+  }
+#endif
 
   /* run zathura as a GtkApplication */
   zathura_app_ctx_t ctx = {

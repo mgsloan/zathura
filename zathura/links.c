@@ -181,7 +181,7 @@ static void link_goto_dest(zathura_t* zathura, const zathura_link_t* link) {
 }
 
 #ifndef WITH_SANDBOX
-static void link_remote(zathura_t* zathura, const char* file) {
+static void link_remote(zathura_t* zathura, const char* file, unsigned int page) {
   if (zathura_has_document(zathura) == false || file == NULL) {
     return;
   }
@@ -190,7 +190,11 @@ static void link_remote(zathura_t* zathura, const char* file) {
   g_autofree char* dir = g_path_get_dirname(path);
   g_autofree char* uri = g_build_filename(file, NULL);
 
-  char* argv[] = {*zathura->global.arguments, uri, NULL};
+  /* Pass the destination page (1-based for -P) so the target document lands on
+   * the linked page, whether it is opened fresh or an already-running instance
+   * that the new process forwards to. */
+  g_autofree char* page_arg = g_strdup_printf("%u", page + 1);
+  char* argv[]              = {*zathura->global.arguments, "-P", page_arg, uri, NULL};
 
   g_autoptr(GError) error = NULL;
   if (!g_spawn_async(dir, argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, &error)) {
@@ -218,6 +222,7 @@ typedef struct {
   zathura_t* zathura;
   zathura_link_type_t type;
   char* value;         /**< Owned copy of the link target */
+  unsigned int page;   /**< Destination page for remote links (0-based) */
   gulong hide_handler; /**< id of inputbar "hide" handler, 0 if none */
 } link_confirm_data_t;
 
@@ -256,7 +261,7 @@ static gboolean cb_link_confirm(GtkEntry* entry, void* data) {
   if (confirmed) {
     switch (ctx->type) {
     case ZATHURA_LINK_GOTO_REMOTE:
-      link_remote(ctx->zathura, ctx->value);
+      link_remote(ctx->zathura, ctx->value, ctx->page);
       break;
     case ZATHURA_LINK_URI:
     case ZATHURA_LINK_LAUNCH: {
@@ -289,7 +294,7 @@ static gboolean link_confirm_spawn(void* data) {
   return FALSE;
 }
 
-static void link_confirm(zathura_t* zathura, zathura_link_type_t type, const char* value) {
+static void link_confirm(zathura_t* zathura, zathura_link_type_t type, const char* value, unsigned int page) {
   if (value == NULL) {
     return;
   }
@@ -302,6 +307,7 @@ static void link_confirm(zathura_t* zathura, zathura_link_type_t type, const cha
   ctx->zathura = zathura;
   ctx->type    = type;
   ctx->value   = g_strdup(value);
+  ctx->page    = page;
 
   g_idle_add(link_confirm_spawn, ctx);
 }
@@ -329,11 +335,11 @@ void zathura_link_evaluate(zathura_t* zathura, zathura_link_t* link) {
   case ZATHURA_LINK_GOTO_REMOTE: {
     bool confirm = true;
     girara_setting_get(zathura->ui.session, "open-link-confirm", &confirm);
-    girara_debug("Going to remote destination: %s", link->target.value);
+    girara_debug("Going to remote destination: %s (page %u)", link->target.value, link->target.page_number);
     if (confirm) {
-      link_confirm(zathura, link->type, link->target.value);
+      link_confirm(zathura, link->type, link->target.value, link->target.page_number);
     } else {
-      link_remote(zathura, link->target.value);
+      link_remote(zathura, link->target.value, link->target.page_number);
     }
     break;
   }
@@ -342,7 +348,7 @@ void zathura_link_evaluate(zathura_t* zathura, zathura_link_t* link) {
     girara_setting_get(zathura->ui.session, "open-link-confirm", &confirm);
     girara_debug("Opening URI: %s", link->target.value);
     if (confirm) {
-      link_confirm(zathura, link->type, link->target.value);
+      link_confirm(zathura, link->type, link->target.value, 0);
     } else {
       link_launch(zathura, link->target.value);
     }
@@ -353,7 +359,7 @@ void zathura_link_evaluate(zathura_t* zathura, zathura_link_t* link) {
     girara_setting_get(zathura->ui.session, "open-link-confirm", &confirm);
     girara_debug("Launching link: %s", link->target.value);
     if (confirm) {
-      link_confirm(zathura, link->type, link->target.value);
+      link_confirm(zathura, link->type, link->target.value, 0);
     } else {
       link_launch(zathura, link->target.value);
     }
