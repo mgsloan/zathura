@@ -326,10 +326,17 @@ void zathura_link_evaluate(zathura_t* zathura, zathura_link_t* link) {
     link_goto_dest(zathura, link);
     break;
 #ifndef WITH_SANDBOX
-  case ZATHURA_LINK_GOTO_REMOTE:
+  case ZATHURA_LINK_GOTO_REMOTE: {
+    bool confirm = true;
+    girara_setting_get(zathura->ui.session, "open-link-confirm", &confirm);
     girara_debug("Going to remote destination: %s", link->target.value);
-    link_confirm(zathura, link->type, link->target.value);
+    if (confirm) {
+      link_confirm(zathura, link->type, link->target.value);
+    } else {
+      link_remote(zathura, link->target.value);
+    }
     break;
+  }
   case ZATHURA_LINK_URI: {
     bool confirm = true;
     girara_setting_get(zathura->ui.session, "open-link-confirm", &confirm);
@@ -341,10 +348,17 @@ void zathura_link_evaluate(zathura_t* zathura, zathura_link_t* link) {
     }
     break;
   }
-  case ZATHURA_LINK_LAUNCH:
+  case ZATHURA_LINK_LAUNCH: {
+    bool confirm = true;
+    girara_setting_get(zathura->ui.session, "open-link-confirm", &confirm);
     girara_debug("Launching link: %s", link->target.value);
-    link_confirm(zathura, link->type, link->target.value);
+    if (confirm) {
+      link_confirm(zathura, link->type, link->target.value);
+    } else {
+      link_launch(zathura, link->target.value);
+    }
     break;
+  }
 #endif
   default:
     girara_error("Unhandled link type: %d", link->type);
