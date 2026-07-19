@@ -18,6 +18,17 @@
       <arg type='u' name='page' direction='in' />
       <arg type='b' name='return' direction='out' />
     </method>
+    <!--
+      Go to a page and scroll to an /XYZ point on it. left and top are in PDF
+      user space (origin bottom-left); pass -1 for either to leave that axis
+      unchanged.
+    -->
+    <method name='GotoPosition'>
+      <arg type='u' name='page' direction='in' />
+      <arg type='d' name='left' direction='in' />
+      <arg type='d' name='top' direction='in' />
+      <arg type='b' name='return' direction='out' />
+    </method>
     <!-- Go to a page and highlight rectangles there. -->
     <method name='HighlightRects'>
       <arg type='u' name='page' direction='in' />

@@ -355,10 +355,13 @@ bool document_open_synctex(zathura_t* zathura, const char* path, const char* uri
  * @param synctex SyncTeX string
  * @param highlight Rectangle (page coordinates, top-left origin) to highlight after
  *                  opening, or NULL for none
+ * @param xyz_left /XYZ left in PDF user space to scroll to after opening, or -1 for none
+ * @param xyz_top /XYZ top in PDF user space (origin bottom-left) to scroll to after
+ *                opening, or -1 for none
  */
 void document_open_idle(zathura_t* zathura, const char* path, const char* password, int page_number, const char* mode,
                         const char* synctex, const char* bookmark_name, const char* search_string,
-                        const zathura_rectangle_t* highlight);
+                        const zathura_rectangle_t* highlight, double xyz_left, double xyz_top);
 
 /**
  * Save a open file

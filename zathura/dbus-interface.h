@@ -66,9 +66,14 @@ int zathura_dbus_synctex_position(const char* filename, const char* input_file, 
  * @param highlight rectangle (page coordinates, top-left origin) to highlight on
  *                  that page, or NULL to only navigate. Requires a non-negative
  *                  page.
+ * @param xyz_left /XYZ left in PDF user space to scroll to on that page, or -1 for
+ *                 none. Requires a non-negative page and no highlight.
+ * @param xyz_top /XYZ top in PDF user space (origin bottom-left) to scroll to, or
+ *                -1 for none. Requires a non-negative page and no highlight.
  * @return 1 if an instance already has the document open, 0 if none does, -1 on
  *         error
  */
-int zathura_dbus_goto_existing(const char* filename, int page, const zathura_rectangle_t* highlight);
+int zathura_dbus_goto_existing(const char* filename, int page, const zathura_rectangle_t* highlight, double xyz_left,
+                               double xyz_top);
 
 #endif

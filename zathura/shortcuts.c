@@ -1754,7 +1754,7 @@ static void cb_file_chooser_open(GObject* source, GAsyncResult* result, gpointer
   if (zathura_has_document(zathura) == true) {
     document_close(zathura, false);
   }
-  document_open_idle(zathura, path, NULL, ZATHURA_PAGE_NUMBER_UNSPECIFIED, NULL, NULL, NULL, NULL, NULL);
+  document_open_idle(zathura, path, NULL, ZATHURA_PAGE_NUMBER_UNSPECIFIED, NULL, NULL, NULL, NULL, NULL, -1, -1);
 }
 
 bool sc_file_chooser(girara_session_t* session, girara_argument_t* UNUSED(argument), girara_event_t* UNUSED(event),

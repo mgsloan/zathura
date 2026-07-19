@@ -16,7 +16,7 @@
 #include "adjustment.h"
 #include "config.h"
 #include "document.h"
-#include "links.h"
+#include "links-internal.h"
 #include "macros.h"
 #include "resources.h"
 #include "synctex.h"
@@ -198,7 +198,8 @@ static void handle_open_document(zathura_t* zathura, GVariant* parameters, GDBus
   g_variant_get(parameters, "(ssi)", &filename, &password, &page);
 
   document_close(zathura, false);
-  document_open_idle(zathura, filename, strlen(password) > 0 ? password : NULL, page, NULL, NULL, NULL, NULL, NULL);
+  document_open_idle(zathura, filename, strlen(password) > 0 ? password : NULL, page, NULL, NULL, NULL, NULL, NULL, -1,
+                     -1);
 
   GVariant* result = g_variant_new("(b)", true);
   g_dbus_method_invocation_return_value(invocation, result);
@@ -222,6 +223,27 @@ static void handle_goto_page(zathura_t* zathura, GVariant* parameters, GDBusMeth
     ret = false;
   } else {
     page_set(zathura, page);
+  }
+
+  GVariant* result = g_variant_new("(b)", ret);
+  g_dbus_method_invocation_return_value(invocation, result);
+}
+
+static void handle_goto_position(zathura_t* zathura, GVariant* parameters, GDBusMethodInvocation* invocation) {
+  const unsigned int number_of_pages = zathura_document_get_number_of_pages(zathura_get_document(zathura));
+
+  guint page  = 0;
+  gdouble left = -1;
+  gdouble top  = -1;
+  g_variant_get(parameters, "(udd)", &page, &left, &top);
+
+  bool ret = true;
+  if (page >= number_of_pages) {
+    ret = false;
+  } else {
+    /* left/top are in PDF user space; zathura_jump_to_xyz flips top using the
+     * destination page height, which is available now the document is open. */
+    zathura_jump_to_xyz(zathura, page, left, top);
   }
 
   GVariant* result = g_variant_new("(b)", ret);
@@ -436,6 +458,7 @@ static void handle_method_call(GDBusConnection* UNUSED(connection), const gchar*
       {"OpenDocument", handle_open_document, false, true},
       {"CloseDocument", handle_close_document, false, false},
       {"GotoPage", handle_goto_page, true, true},
+      {"GotoPosition", handle_goto_position, true, true},
       {"HighlightRects", handle_highlight_rects, true, true},
       {"SynctexView", handle_synctex_view, true, true},
       {"ExecuteCommand", handle_execute_command, false, false},
@@ -641,7 +664,7 @@ int zathura_dbus_synctex_position(const char* filename, const char* input_file, 
 }
 
 static bool call_goto_existing(GDBusConnection* connection, const char* filename, const char* name, int page,
-                               const zathura_rectangle_t* highlight) {
+                               const zathura_rectangle_t* highlight, double xyz_left, double xyz_top) {
   g_autoptr(GError) error = NULL;
   g_autoptr(GVariant) vfilename =
       g_dbus_connection_call_sync(connection, name, DBUS_OBJPATH, "org.freedesktop.DBus.Properties", "Get",
@@ -662,8 +685,10 @@ static bool call_goto_existing(GDBusConnection* connection, const char* filename
   }
 
   /* The instance already has the document open. When a highlight was requested
-   * forward it (HighlightRects also jumps to the page); otherwise only change
-   * the page when one was requested, leaving the instance untouched if not. */
+   * forward it (HighlightRects also jumps to the page); when an /XYZ point was
+   * requested forward that (GotoPosition also jumps to the page); otherwise only
+   * change the page when one was requested, leaving the instance untouched if
+   * not. */
   if (highlight != NULL && page >= 0) {
     GVariantBuilder rects;
     g_variant_builder_init(&rects, G_VARIANT_TYPE("a(dddd)"));
@@ -681,6 +706,15 @@ static bool call_goto_existing(GDBusConnection* connection, const char* filename
       girara_error("Failed to run HighlightRects on '%s': %s", name, error->message);
       return false;
     }
+  } else if ((xyz_left != -1 || xyz_top != -1) && page >= 0) {
+    g_autoptr(GVariant) ret = g_dbus_connection_call_sync(
+        connection, name, DBUS_OBJPATH, DBUS_INTERFACE, "GotoPosition",
+        g_variant_new("(udd)", (guint)page, xyz_left, xyz_top), G_VARIANT_TYPE("(b)"), G_DBUS_CALL_FLAGS_NONE, TIMEOUT,
+        NULL, &error);
+    if (ret == NULL) {
+      girara_error("Failed to run GotoPosition on '%s': %s", name, error->message);
+      return false;
+    }
   } else if (page >= 0) {
     g_autoptr(GVariant) ret = g_dbus_connection_call_sync(
         connection, name, DBUS_OBJPATH, DBUS_INTERFACE, "GotoPage", g_variant_new("(u)", (guint)page),
@@ -694,7 +728,8 @@ static bool call_goto_existing(GDBusConnection* connection, const char* filename
   return true;
 }
 
-int zathura_dbus_goto_existing(const char* filename, int page, const zathura_rectangle_t* highlight) {
+int zathura_dbus_goto_existing(const char* filename, int page, const zathura_rectangle_t* highlight, double xyz_left,
+                               double xyz_top) {
   if (filename == NULL) {
     return -1;
   }
@@ -725,7 +760,7 @@ int zathura_dbus_goto_existing(const char* filename, int page, const zathura_rec
     }
     girara_debug("Found name: %s", name);
 
-    found_one = call_goto_existing(connection, filename, name, page, highlight);
+    found_one = call_goto_existing(connection, filename, name, page, highlight, xyz_left, xyz_top);
   }
 
   return found_one ? 1 : 0;

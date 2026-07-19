@@ -181,23 +181,110 @@ static void link_goto_dest(zathura_t* zathura, const zathura_link_t* link) {
   zathura_jumplist_add(zathura);
 }
 
+void zathura_jump_to_xyz(zathura_t* zathura, unsigned int page_number, double left, double top) {
+  if (zathura_has_document(zathura) == false) {
+    return;
+  }
+
+  zathura_document_t* document = zathura_get_document(zathura);
+  zathura_page_t* page         = zathura_document_get_page(document, page_number);
+  if (page == NULL) {
+    girara_warning("Cannot jump to non-existing page %u", page_number);
+    return;
+  }
+
+  /* The /XYZ top comes in PDF user space (origin bottom-left); flip it to
+   * zathura's top-left page coordinates now that the destination page height is
+   * known. left shares the same horizontal axis and needs no conversion. -1 in
+   * either means the axis is unspecified and stays automatic. */
+  double top_tl = -1;
+  if (top >= 0) {
+    const double height = zathura_page_get_height(page);
+    top_tl              = MAX(0, height - top);
+  }
+
+  /* compute the position with the page aligned to the top and left
+     of the viewport */
+  double pos_x = 0;
+  double pos_y = 0;
+  page_number_to_position(zathura, page_number, 0.0, 0.0, &pos_x, &pos_y);
+
+  unsigned int cell_height = 0;
+  unsigned int cell_width  = 0;
+  zathura_document_widget_get_cell_size(ZATHURA_DOCUMENT_WIDGET(zathura->ui.document_widget), page_number, &cell_height,
+                                        &cell_width);
+
+  unsigned int doc_height = 0;
+  unsigned int doc_width  = 0;
+  zathura_document_widget_get_document_size(ZATHURA_DOCUMENT_WIDGET(zathura->ui.document_widget), &doc_height,
+                                            &doc_width);
+
+  bool link_hadjust = true;
+  girara_setting_get(zathura->ui.session, "link-hadjust", &link_hadjust);
+
+  /* scale and rotate (same math as link_goto_dest for an XYZ destination) */
+  const double scale = zathura_document_get_scale(document);
+  double shiftx      = left * scale / cell_width;
+  double shifty      = top_tl * scale / cell_height;
+  page_calc_position(document, shiftx, shifty, &shiftx, &shifty);
+
+  if (left != -1 && link_hadjust == true) {
+    pos_x += shiftx * cell_width / doc_width;
+  } else {
+    pos_x = -1; /* -1 means automatic */
+  }
+
+  if (top_tl != -1) {
+    pos_y += shifty * cell_height / doc_height;
+  } else {
+    pos_y = -1; /* -1 means automatic */
+  }
+
+  zathura_jumplist_add(zathura);
+  zathura_document_set_current_page_number(document, page_number);
+  position_set(zathura, pos_x, pos_y);
+  zathura_jumplist_add(zathura);
+}
+
 #ifndef WITH_SANDBOX
-static void link_remote(zathura_t* zathura, const char* file, unsigned int page) {
+static void link_remote(zathura_t* zathura, const char* file, unsigned int page, double left, double top) {
   if (zathura_has_document(zathura) == false || file == NULL) {
     return;
   }
 
   const char* path     = zathura_document_get_path(zathura_get_document(zathura));
   g_autofree char* dir = g_path_get_dirname(path);
-  g_autofree char* uri = g_build_filename(file, NULL);
+
+  g_autoptr(GError) error = NULL;
+
+  /* A GoToR /XYZ destination also carries a scroll position. Pass it (and the
+   * page) as an Adobe-style fragment so the spawned instance, or an existing one
+   * it forwards to, scrolls to the point. left/top are in PDF user space; -1
+   * means the axis is unspecified. */
+  if (left != -1 || top != -1) {
+    char lbuf[G_ASCII_DTOSTR_BUF_SIZE] = "";
+    char tbuf[G_ASCII_DTOSTR_BUF_SIZE] = "";
+    if (left != -1) {
+      g_ascii_dtostr(lbuf, sizeof(lbuf), left);
+    }
+    if (top != -1) {
+      g_ascii_dtostr(tbuf, sizeof(tbuf), top);
+    }
+    g_autofree char* arg = g_strdup_printf("%s#page=%u&xyz=%s,%s", file, page + 1, lbuf, tbuf);
+    char* argv[]         = {*zathura->global.arguments, arg, NULL};
+    if (!g_spawn_async(dir, argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, &error)) {
+      girara_error("Failed to execute command: %s", error->message);
+    }
+    return;
+  }
 
   /* Pass the destination page (1-based for -P) so the target document lands on
    * the linked page, whether it is opened fresh or an already-running instance
    * that the new process forwards to. */
+  g_autofree char* uri      = g_build_filename(file, NULL);
   g_autofree char* page_arg = g_strdup_printf("%u", page + 1);
   char* argv[]              = {*zathura->global.arguments, "-P", page_arg, uri, NULL};
 
-  g_autoptr(GError) error = NULL;
   if (!g_spawn_async(dir, argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, &error)) {
     girara_error("Failed to execute command: %s", error->message);
   }
@@ -274,6 +361,8 @@ typedef struct {
   zathura_link_type_t type;
   char* value;         /**< Owned copy of the link target */
   unsigned int page;   /**< Destination page for remote links (0-based) */
+  double left;         /**< /XYZ left for remote links (PDF user space), or -1 */
+  double top;          /**< /XYZ top for remote links (PDF user space), or -1 */
   bool as_pdf;         /**< Open value as an external PDF (Adobe-style URL) */
   gulong hide_handler; /**< id of inputbar "hide" handler, 0 if none */
 } link_confirm_data_t;
@@ -316,7 +405,7 @@ static gboolean cb_link_confirm(GtkEntry* entry, void* data) {
     } else {
       switch (ctx->type) {
       case ZATHURA_LINK_GOTO_REMOTE:
-        link_remote(ctx->zathura, ctx->value, ctx->page);
+        link_remote(ctx->zathura, ctx->value, ctx->page, ctx->left, ctx->top);
         break;
       case ZATHURA_LINK_URI:
       case ZATHURA_LINK_LAUNCH: {
@@ -351,7 +440,7 @@ static gboolean link_confirm_spawn(void* data) {
 }
 
 static void link_confirm(zathura_t* zathura, zathura_link_type_t type, const char* value, unsigned int page,
-                         bool as_pdf) {
+                         double left, double top, bool as_pdf) {
   if (value == NULL) {
     return;
   }
@@ -365,6 +454,8 @@ static void link_confirm(zathura_t* zathura, zathura_link_type_t type, const cha
   ctx->type    = type;
   ctx->value   = g_strdup(value);
   ctx->page    = page;
+  ctx->left    = left;
+  ctx->top     = top;
   ctx->as_pdf  = as_pdf;
 
   g_idle_add(link_confirm_spawn, ctx);
@@ -394,10 +485,18 @@ void zathura_link_evaluate(zathura_t* zathura, zathura_link_t* link) {
     bool confirm = true;
     girara_setting_get(zathura->ui.session, "open-link-confirm", &confirm);
     girara_debug("Going to remote destination: %s (page %u)", link->target.value, link->target.page_number);
+    /* An /XYZ destination additionally carries a scroll position; forward it so
+     * the target document lands on the exact point, not just the page. */
+    double left = -1;
+    double top  = -1;
+    if (link->target.destination_type == ZATHURA_LINK_DESTINATION_XYZ) {
+      left = link->target.left;
+      top  = link->target.top;
+    }
     if (confirm) {
-      link_confirm(zathura, link->type, link->target.value, link->target.page_number, false);
+      link_confirm(zathura, link->type, link->target.value, link->target.page_number, left, top, false);
     } else {
-      link_remote(zathura, link->target.value, link->target.page_number);
+      link_remote(zathura, link->target.value, link->target.page_number, left, top);
     }
     break;
   }
@@ -413,7 +512,7 @@ void zathura_link_evaluate(zathura_t* zathura, zathura_link_t* link) {
     girara_debug("%s: %s", as_pdf ? "Opening external PDF" : "Opening link", link->target.value);
 
     if (confirm) {
-      link_confirm(zathura, link->type, link->target.value, 0, as_pdf);
+      link_confirm(zathura, link->type, link->target.value, 0, -1, -1, as_pdf);
     } else if (as_pdf) {
       link_open_external_pdf(zathura, link->target.value);
     } else {

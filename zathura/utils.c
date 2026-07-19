@@ -739,7 +739,7 @@ bool zathura_parse_pdf_open_fragment(const char* arg, char** clean_path, zathura
     *clean_path = NULL;
   }
   if (fragment != NULL) {
-    const zathura_pdf_open_fragment_t empty = {0, false, {0, 0, 0, 0}};
+    const zathura_pdf_open_fragment_t empty = {0, false, {0, 0, 0, 0}, false, -1, -1};
     *fragment                               = empty;
   }
 
@@ -758,6 +758,9 @@ bool zathura_parse_pdf_open_fragment(const char* arg, char** clean_path, zathura
   int page                      = 0;
   bool has_highlight            = false;
   zathura_rectangle_t highlight = {0, 0, 0, 0};
+  bool has_xyz                  = false;
+  double xyz_left               = -1;
+  double xyz_top                = -1;
 
   /* Adobe separates open parameters with '&'; some producers use ';'. */
   g_auto(GStrv) params = g_strsplit_set(hash + 1, "&;", -1);
@@ -782,10 +785,19 @@ bool zathura_parse_pdf_open_fragment(const char* arg, char** clean_path, zathura
         highlight.y2  = g_ascii_strtod(nums[3], NULL);
         has_highlight = true;
       }
+    } else if (g_ascii_strcasecmp(key, "xyz") == 0) {
+      /* Adobe /XYZ destination "left,top" in PDF user space (origin bottom-left);
+       * either component may be omitted to leave that axis unchanged. */
+      g_auto(GStrv) nums = g_strsplit(value, ",", 2);
+      if (g_strv_length(nums) >= 1) {
+        xyz_left = nums[0][0] != '\0' ? g_ascii_strtod(nums[0], NULL) : -1;
+        xyz_top  = (nums[1] != NULL && nums[1][0] != '\0') ? g_ascii_strtod(nums[1], NULL) : -1;
+        has_xyz  = xyz_left != -1 || xyz_top != -1;
+      }
     }
   }
 
-  if (page == 0 && has_highlight == false) {
+  if (page == 0 && has_highlight == false && has_xyz == false) {
     /* The '#' was not an Adobe open-parameter fragment; keep it in the path. */
     if (clean_path != NULL) {
       *clean_path = g_strdup(arg);
@@ -800,6 +812,9 @@ bool zathura_parse_pdf_open_fragment(const char* arg, char** clean_path, zathura
     fragment->page          = page;
     fragment->has_highlight = has_highlight;
     fragment->highlight     = highlight;
+    fragment->has_xyz       = has_xyz;
+    fragment->xyz_left      = xyz_left;
+    fragment->xyz_top       = xyz_top;
   }
   return true;
 }

@@ -32,6 +32,7 @@
 #endif
 #include "document.h"
 #include "document-widget.h"
+#include "links-internal.h"
 #include "shortcuts.h"
 #include "utils.h"
 #include "marks.h"
@@ -56,6 +57,9 @@ typedef struct zathura_document_info_s {
   int page_number;
   bool has_highlight;            /**< whether to highlight a rectangle after opening */
   zathura_rectangle_t highlight; /**< rectangle in page coordinates (top-left origin) */
+  bool has_xyz;                  /**< whether to scroll to an /XYZ point after opening */
+  double xyz_left;               /**< /XYZ left in PDF user space, or -1 if unspecified */
+  double xyz_top;                /**< /XYZ top in PDF user space (origin bottom-left), or -1 */
 } zathura_document_info_t;
 
 static gboolean document_info_open(gpointer data);
@@ -815,6 +819,11 @@ static gboolean document_info_open(gpointer data) {
         const unsigned int page = document_info->page_number > 0 ? (unsigned int)document_info->page_number : 0;
         highlight_open_rectangle(zathura, page, document_info->highlight);
       }
+
+      if (document_info->has_xyz == true && zathura_has_document(zathura) == true) {
+        const unsigned int page = document_info->page_number > 0 ? (unsigned int)document_info->page_number : 0;
+        zathura_jump_to_xyz(zathura, page, document_info->xyz_left, document_info->xyz_top);
+      }
     }
   }
 
@@ -1249,7 +1258,7 @@ bool document_open_synctex(zathura_t* zathura, const char* path, const char* uri
 
 void document_open_idle(zathura_t* zathura, const char* path, const char* password, int page_number, const char* mode,
                         const char* synctex, const char* bookmark_name, const char* search_string,
-                        const zathura_rectangle_t* highlight) {
+                        const zathura_rectangle_t* highlight, double xyz_left, double xyz_top) {
   g_return_if_fail(zathura != NULL);
   g_return_if_fail(path != NULL);
 
@@ -1271,6 +1280,9 @@ void document_open_idle(zathura_t* zathura, const char* path, const char* passwo
     document_info->has_highlight = true;
     document_info->highlight     = *highlight;
   }
+  document_info->xyz_left = xyz_left;
+  document_info->xyz_top  = xyz_top;
+  document_info->has_xyz  = xyz_left != -1 || xyz_top != -1;
 
   g_idle_add(document_info_open, document_info);
 }

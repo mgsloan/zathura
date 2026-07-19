@@ -21,7 +21,7 @@ static void test_first_page_column(void) {
 
 static void test_parse_pdf_open_fragment(void) {
   char* path                        = NULL;
-  zathura_pdf_open_fragment_t frag  = {0, false, {0, 0, 0, 0}};
+  zathura_pdf_open_fragment_t frag  = {0, false, {0, 0, 0, 0}, false, -1, -1};
 
   /* no fragment */
   g_assert_false(zathura_parse_pdf_open_fragment("report.pdf", &path, &frag));
@@ -57,6 +57,27 @@ static void test_parse_pdf_open_fragment(void) {
   g_assert_true(zathura_parse_pdf_open_fragment("a.pdf#page=3&highlight=1,2,3", &path, &frag));
   g_assert_cmpint(frag.page, ==, 3);
   g_assert_false(frag.has_highlight);
+  g_free(path);
+
+  /* page and /XYZ scroll destination (PDF user space, origin bottom-left) */
+  g_assert_true(zathura_parse_pdf_open_fragment("a.pdf#page=4&xyz=72,540", &path, &frag));
+  g_assert_cmpstr(path, ==, "a.pdf");
+  g_assert_cmpint(frag.page, ==, 4);
+  g_assert_true(frag.has_xyz);
+  g_assert_cmpfloat(frag.xyz_left, ==, 72);
+  g_assert_cmpfloat(frag.xyz_top, ==, 540);
+  g_free(path);
+
+  /* a missing /XYZ component leaves that axis unspecified (-1) */
+  g_assert_true(zathura_parse_pdf_open_fragment("a.pdf#xyz=,540", &path, &frag));
+  g_assert_true(frag.has_xyz);
+  g_assert_cmpfloat(frag.xyz_left, ==, -1);
+  g_assert_cmpfloat(frag.xyz_top, ==, 540);
+  g_free(path);
+
+  /* an empty /XYZ is not treated as a destination */
+  g_assert_false(zathura_parse_pdf_open_fragment("a.pdf#xyz=,", &path, &frag));
+  g_assert_false(frag.has_xyz);
   g_free(path);
 }
 

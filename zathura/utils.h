@@ -184,13 +184,17 @@ typedef struct zathura_pdf_open_fragment_s {
   int page;                      /**< 1-based destination page, 0 if unspecified */
   bool has_highlight;            /**< whether a highlight rectangle was given */
   zathura_rectangle_t highlight; /**< rectangle in page coordinates (top-left origin) */
+  bool has_xyz;                  /**< whether an /XYZ scroll destination was given */
+  double xyz_left;               /**< left in PDF user space, or -1 if unspecified */
+  double xyz_top;                /**< top in PDF user space (origin bottom-left), or -1 if unspecified */
 } zathura_pdf_open_fragment_t;
 
 /**
  * Split an Adobe-style "path#page=N&highlight=left,right,top,bottom" argument
- * into its path and its open parameters. Only "page" and "highlight" are
- * recognized; other parameters are ignored. A '#' that is not followed by a
- * recognized parameter is treated as part of the file name.
+ * into its path and its open parameters. Only "page", "highlight" and "xyz"
+ * (an "xyz=left,top" scroll destination in PDF user space, either component may
+ * be empty) are recognized; other parameters are ignored. A '#' that is not
+ * followed by a recognized parameter is treated as part of the file name.
  *
  * @param[in] arg The argument to parse (may be NULL)
  * @param[out] clean_path Newly-allocated path with the fragment removed; the
