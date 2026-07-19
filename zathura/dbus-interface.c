@@ -198,7 +198,7 @@ static void handle_open_document(zathura_t* zathura, GVariant* parameters, GDBus
   g_variant_get(parameters, "(ssi)", &filename, &password, &page);
 
   document_close(zathura, false);
-  document_open_idle(zathura, filename, strlen(password) > 0 ? password : NULL, page, NULL, NULL, NULL, NULL);
+  document_open_idle(zathura, filename, strlen(password) > 0 ? password : NULL, page, NULL, NULL, NULL, NULL, NULL);
 
   GVariant* result = g_variant_new("(b)", true);
   g_dbus_method_invocation_return_value(invocation, result);
@@ -640,7 +640,8 @@ int zathura_dbus_synctex_position(const char* filename, const char* input_file, 
   return iterate_instances_call_synctex_view(filename, input_file, line, column, hint);
 }
 
-static bool call_goto_existing(GDBusConnection* connection, const char* filename, const char* name, int page) {
+static bool call_goto_existing(GDBusConnection* connection, const char* filename, const char* name, int page,
+                               const zathura_rectangle_t* highlight) {
   g_autoptr(GError) error = NULL;
   g_autoptr(GVariant) vfilename =
       g_dbus_connection_call_sync(connection, name, DBUS_OBJPATH, "org.freedesktop.DBus.Properties", "Get",
@@ -660,9 +661,27 @@ static bool call_goto_existing(GDBusConnection* connection, const char* filename
     return false;
   }
 
-  /* The instance already has the document open. Only change the page when one
-   * was requested; otherwise leave the existing instance untouched. */
-  if (page >= 0) {
+  /* The instance already has the document open. When a highlight was requested
+   * forward it (HighlightRects also jumps to the page); otherwise only change
+   * the page when one was requested, leaving the instance untouched if not. */
+  if (highlight != NULL && page >= 0) {
+    GVariantBuilder rects;
+    g_variant_builder_init(&rects, G_VARIANT_TYPE("a(dddd)"));
+    /* order matches the HighlightRects handler: left, right, top, bottom */
+    g_variant_builder_add(&rects, "(dddd)", highlight->x1, highlight->x2, highlight->y1, highlight->y2);
+
+    GVariantBuilder secondary;
+    g_variant_builder_init(&secondary, G_VARIANT_TYPE("a(udddd)"));
+
+    g_autoptr(GVariant) ret = g_dbus_connection_call_sync(
+        connection, name, DBUS_OBJPATH, DBUS_INTERFACE, "HighlightRects",
+        g_variant_new("(ua(dddd)a(udddd))", (guint)page, &rects, &secondary), G_VARIANT_TYPE("(b)"),
+        G_DBUS_CALL_FLAGS_NONE, TIMEOUT, NULL, &error);
+    if (ret == NULL) {
+      girara_error("Failed to run HighlightRects on '%s': %s", name, error->message);
+      return false;
+    }
+  } else if (page >= 0) {
     g_autoptr(GVariant) ret = g_dbus_connection_call_sync(
         connection, name, DBUS_OBJPATH, DBUS_INTERFACE, "GotoPage", g_variant_new("(u)", (guint)page),
         G_VARIANT_TYPE("(b)"), G_DBUS_CALL_FLAGS_NONE, TIMEOUT, NULL, &error);
@@ -675,7 +694,7 @@ static bool call_goto_existing(GDBusConnection* connection, const char* filename
   return true;
 }
 
-int zathura_dbus_goto_existing(const char* filename, int page) {
+int zathura_dbus_goto_existing(const char* filename, int page, const zathura_rectangle_t* highlight) {
   if (filename == NULL) {
     return -1;
   }
@@ -706,7 +725,7 @@ int zathura_dbus_goto_existing(const char* filename, int page) {
     }
     girara_debug("Found name: %s", name);
 
-    found_one = call_goto_existing(connection, filename, name, page);
+    found_one = call_goto_existing(connection, filename, name, page, highlight);
   }
 
   return found_one ? 1 : 0;

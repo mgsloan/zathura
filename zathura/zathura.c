@@ -54,6 +54,8 @@ typedef struct zathura_document_info_s {
   char* bookmark_name;
   char* search_string;
   int page_number;
+  bool has_highlight;            /**< whether to highlight a rectangle after opening */
+  zathura_rectangle_t highlight; /**< rectangle in page coordinates (top-left origin) */
 } zathura_document_info_t;
 
 static gboolean document_info_open(gpointer data);
@@ -696,6 +698,41 @@ static gchar* prepare_document_open_from_gfile(GFile* source) {
   return g_file_get_path(tmpfile);
 }
 
+/* Jump to a page and highlight a single rectangle on it, reusing the search
+ * result highlighting machinery. The rectangle is given in page coordinates
+ * (points, top-left origin). */
+static void highlight_open_rectangle(zathura_t* zathura, unsigned int page, zathura_rectangle_t rect) {
+  zathura_document_t* document = zathura_get_document(zathura);
+  if (document == NULL) {
+    return;
+  }
+
+  const unsigned int number_of_pages = zathura_document_get_number_of_pages(document);
+  if (page >= number_of_pages) {
+    girara_warning("Cannot highlight on non-existing page %u", page);
+    return;
+  }
+
+  /* synctex_highlight_rects wants one list of rectangles per page and takes
+   * ownership of each list; only the outer array stays ours to free. */
+  girara_list_t** rectangles = g_try_malloc0(number_of_pages * sizeof(girara_list_t*));
+  if (rectangles == NULL) {
+    return;
+  }
+
+  rectangles[page] = girara_list_new_with_free(g_free);
+  if (rectangles[page] != NULL) {
+    zathura_rectangle_t* copy = g_try_malloc0(sizeof(zathura_rectangle_t));
+    if (copy != NULL) {
+      *copy = rect;
+      girara_list_append(rectangles[page], copy);
+    }
+  }
+
+  synctex_highlight_rects(zathura, page, rectangles);
+  g_free(rectangles);
+}
+
 static gboolean document_info_open(gpointer data) {
   g_return_val_if_fail(data != NULL, FALSE);
 
@@ -772,6 +809,11 @@ static gboolean document_info_open(gpointer data) {
         search_arg.n    = 1; // Forward search
         search_arg.data = NULL;
         cmd_search(zathura->ui.session, document_info->search_string, &search_arg);
+      }
+
+      if (document_info->has_highlight == true && zathura_has_document(zathura) == true) {
+        const unsigned int page = document_info->page_number > 0 ? (unsigned int)document_info->page_number : 0;
+        highlight_open_rectangle(zathura, page, document_info->highlight);
       }
     }
   }
@@ -1206,7 +1248,8 @@ bool document_open_synctex(zathura_t* zathura, const char* path, const char* uri
 }
 
 void document_open_idle(zathura_t* zathura, const char* path, const char* password, int page_number, const char* mode,
-                        const char* synctex, const char* bookmark_name, const char* search_string) {
+                        const char* synctex, const char* bookmark_name, const char* search_string,
+                        const zathura_rectangle_t* highlight) {
   g_return_if_fail(zathura != NULL);
   g_return_if_fail(path != NULL);
 
@@ -1224,6 +1267,10 @@ void document_open_idle(zathura_t* zathura, const char* path, const char* passwo
   document_info->bookmark_name = g_strdup(bookmark_name);
   document_info->search_string = g_strdup(search_string);
   document_info->page_number   = page_number;
+  if (highlight != NULL) {
+    document_info->has_highlight = true;
+    document_info->highlight     = *highlight;
+  }
 
   g_idle_add(document_info_open, document_info);
 }

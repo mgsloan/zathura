@@ -63,9 +63,12 @@ int zathura_dbus_synctex_position(const char* filename, const char* input_file, 
  * @param filename path of the document
  * @param page 0-based page to navigate to, or a negative value to leave the
  *             existing instance on its current page
+ * @param highlight rectangle (page coordinates, top-left origin) to highlight on
+ *                  that page, or NULL to only navigate. Requires a non-negative
+ *                  page.
  * @return 1 if an instance already has the document open, 0 if none does, -1 on
  *         error
  */
-int zathura_dbus_goto_existing(const char* filename, int page);
+int zathura_dbus_goto_existing(const char* filename, int page, const zathura_rectangle_t* highlight);
 
 #endif

@@ -176,4 +176,29 @@ girara_list_t* flatten_rectangles(girara_list_t* rectangles);
  */
 bool search_document(zathura_t* zathura, girara_argument_t* argument, bool disable_notify);
 
+/**
+ * Adobe-style "open parameters" carried in the URL fragment of a PDF reference,
+ * e.g. "report.pdf#page=2&highlight=72,520,132,152".
+ */
+typedef struct zathura_pdf_open_fragment_s {
+  int page;                      /**< 1-based destination page, 0 if unspecified */
+  bool has_highlight;            /**< whether a highlight rectangle was given */
+  zathura_rectangle_t highlight; /**< rectangle in page coordinates (top-left origin) */
+} zathura_pdf_open_fragment_t;
+
+/**
+ * Split an Adobe-style "path#page=N&highlight=left,right,top,bottom" argument
+ * into its path and its open parameters. Only "page" and "highlight" are
+ * recognized; other parameters are ignored. A '#' that is not followed by a
+ * recognized parameter is treated as part of the file name.
+ *
+ * @param[in] arg The argument to parse (may be NULL)
+ * @param[out] clean_path Newly-allocated path with the fragment removed; the
+ *                        caller must free it. Set even when no fragment is
+ *                        present (a copy of arg). May be NULL to skip.
+ * @param[out] fragment Parsed open parameters. May be NULL to skip.
+ * @return true if a recognized page/highlight fragment was present
+ */
+bool zathura_parse_pdf_open_fragment(const char* arg, char** clean_path, zathura_pdf_open_fragment_t* fragment);
+
 #endif // UTILS_H

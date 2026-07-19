@@ -5,6 +5,7 @@
 #include <glib.h>
 #include <glib/gi18n.h>
 #include <girara/utils.h>
+#include <string.h>
 #include <girara-gtk/session.h>
 #include <girara-gtk/settings.h>
 
@@ -215,6 +216,56 @@ static void link_launch(zathura_t* zathura, const char* link) {
   }
 }
 
+/* Whether value refers to a local PDF file, possibly with an Adobe-style
+ * "#page=...&highlight=..." fragment. Such links are opened in zathura itself
+ * (jumping to the page and highlighting) rather than handed to xdg-open. */
+static bool link_is_local_pdf(const char* value) {
+  if (value == NULL) {
+    return false;
+  }
+
+  /* Reject remote schemes (http, mailto, ...); a local file has no scheme or
+   * the "file" scheme. */
+  g_autofree char* scheme = g_uri_parse_scheme(value);
+  if (scheme != NULL && g_ascii_strcasecmp(scheme, "file") != 0) {
+    return false;
+  }
+
+  g_autofree char* clean = NULL;
+  zathura_parse_pdf_open_fragment(value, &clean, NULL);
+  if (clean == NULL) {
+    return false;
+  }
+
+  const size_t len = strlen(clean);
+  return len >= 4 && g_ascii_strcasecmp(clean + len - 4, ".pdf") == 0;
+}
+
+/* Open a local PDF reference (optionally carrying an Adobe-style fragment) in a
+ * new zathura process. The fragment is preserved verbatim so the new process
+ * jumps to the page and highlights the rectangle; the spawn happens in the
+ * current document's directory so relative paths resolve. */
+static void link_open_external_pdf(zathura_t* zathura, const char* value) {
+  if (zathura_has_document(zathura) == false || value == NULL) {
+    return;
+  }
+
+  const char* path     = zathura_document_get_path(zathura_get_document(zathura));
+  g_autofree char* dir = g_path_get_dirname(path);
+
+  /* URI actions are percent-encoded (e.g. "%20" for spaces); decode so the new
+   * process receives a real filesystem path. The numeric fragment is unaffected. */
+  g_autofree char* decoded = g_uri_unescape_string(value, NULL);
+  char* arg                = decoded != NULL ? decoded : (char*)value;
+
+  char* argv[] = {*zathura->global.arguments, arg, NULL};
+
+  g_autoptr(GError) error = NULL;
+  if (!g_spawn_async(dir, argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, &error)) {
+    girara_error("Failed to execute command: %s", error->message);
+  }
+}
+
 /**
  * Context passed to the external link confirmation dialog callback
  */
@@ -223,6 +274,7 @@ typedef struct {
   zathura_link_type_t type;
   char* value;         /**< Owned copy of the link target */
   unsigned int page;   /**< Destination page for remote links (0-based) */
+  bool as_pdf;         /**< Open value as an external PDF (Adobe-style URL) */
   gulong hide_handler; /**< id of inputbar "hide" handler, 0 if none */
 } link_confirm_data_t;
 
@@ -259,17 +311,21 @@ static gboolean cb_link_confirm(GtkEntry* entry, void* data) {
       (input == NULL || input[0] == '\0' || g_strcmp0(input, _("y")) == 0 || g_strcmp0(input, _("Y")) == 0);
 
   if (confirmed) {
-    switch (ctx->type) {
-    case ZATHURA_LINK_GOTO_REMOTE:
-      link_remote(ctx->zathura, ctx->value, ctx->page);
-      break;
-    case ZATHURA_LINK_URI:
-    case ZATHURA_LINK_LAUNCH: {
-      link_launch(ctx->zathura, ctx->value);
-      break;
-    }
-    default:
-      break;
+    if (ctx->as_pdf) {
+      link_open_external_pdf(ctx->zathura, ctx->value);
+    } else {
+      switch (ctx->type) {
+      case ZATHURA_LINK_GOTO_REMOTE:
+        link_remote(ctx->zathura, ctx->value, ctx->page);
+        break;
+      case ZATHURA_LINK_URI:
+      case ZATHURA_LINK_LAUNCH: {
+        link_launch(ctx->zathura, ctx->value);
+        break;
+      }
+      default:
+        break;
+      }
     }
   } else {
     girara_notify(ctx->zathura->ui.session, GIRARA_INFO, _("Cancelled."));
@@ -294,7 +350,8 @@ static gboolean link_confirm_spawn(void* data) {
   return FALSE;
 }
 
-static void link_confirm(zathura_t* zathura, zathura_link_type_t type, const char* value, unsigned int page) {
+static void link_confirm(zathura_t* zathura, zathura_link_type_t type, const char* value, unsigned int page,
+                         bool as_pdf) {
   if (value == NULL) {
     return;
   }
@@ -308,6 +365,7 @@ static void link_confirm(zathura_t* zathura, zathura_link_type_t type, const cha
   ctx->type    = type;
   ctx->value   = g_strdup(value);
   ctx->page    = page;
+  ctx->as_pdf  = as_pdf;
 
   g_idle_add(link_confirm_spawn, ctx);
 }
@@ -337,29 +395,27 @@ void zathura_link_evaluate(zathura_t* zathura, zathura_link_t* link) {
     girara_setting_get(zathura->ui.session, "open-link-confirm", &confirm);
     girara_debug("Going to remote destination: %s (page %u)", link->target.value, link->target.page_number);
     if (confirm) {
-      link_confirm(zathura, link->type, link->target.value, link->target.page_number);
+      link_confirm(zathura, link->type, link->target.value, link->target.page_number, false);
     } else {
       link_remote(zathura, link->target.value, link->target.page_number);
     }
     break;
   }
-  case ZATHURA_LINK_URI: {
-    bool confirm = true;
-    girara_setting_get(zathura->ui.session, "open-link-confirm", &confirm);
-    girara_debug("Opening URI: %s", link->target.value);
-    if (confirm) {
-      link_confirm(zathura, link->type, link->target.value, 0);
-    } else {
-      link_launch(zathura, link->target.value);
-    }
-    break;
-  }
+  case ZATHURA_LINK_URI:
   case ZATHURA_LINK_LAUNCH: {
     bool confirm = true;
     girara_setting_get(zathura->ui.session, "open-link-confirm", &confirm);
-    girara_debug("Launching link: %s", link->target.value);
+
+    /* A local PDF reference (e.g. an Adobe-style "file.pdf#page=2&highlight=...")
+     * is opened in zathura so it can jump to the page and highlight; anything
+     * else is handed to xdg-open as before. */
+    const bool as_pdf = link_is_local_pdf(link->target.value);
+    girara_debug("%s: %s", as_pdf ? "Opening external PDF" : "Opening link", link->target.value);
+
     if (confirm) {
-      link_confirm(zathura, link->type, link->target.value, 0);
+      link_confirm(zathura, link->type, link->target.value, 0, as_pdf);
+    } else if (as_pdf) {
+      link_open_external_pdf(zathura, link->target.value);
     } else {
       link_launch(zathura, link->target.value);
     }

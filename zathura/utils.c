@@ -7,6 +7,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <math.h>
+#include <limits.h>
 #include <gtk/gtk.h>
 #include <glib/gi18n.h>
 #include <girara/datastructures.h>
@@ -731,4 +732,74 @@ bool search_document(zathura_t* zathura, girara_argument_t* argument, bool disab
   }
 
   return false;
+}
+
+bool zathura_parse_pdf_open_fragment(const char* arg, char** clean_path, zathura_pdf_open_fragment_t* fragment) {
+  if (clean_path != NULL) {
+    *clean_path = NULL;
+  }
+  if (fragment != NULL) {
+    const zathura_pdf_open_fragment_t empty = {0, false, {0, 0, 0, 0}};
+    *fragment                               = empty;
+  }
+
+  if (arg == NULL) {
+    return false;
+  }
+
+  const char* hash = strchr(arg, '#');
+  if (hash == NULL || hash[1] == '\0') {
+    if (clean_path != NULL) {
+      *clean_path = g_strdup(arg);
+    }
+    return false;
+  }
+
+  int page                      = 0;
+  bool has_highlight            = false;
+  zathura_rectangle_t highlight = {0, 0, 0, 0};
+
+  /* Adobe separates open parameters with '&'; some producers use ';'. */
+  g_auto(GStrv) params = g_strsplit_set(hash + 1, "&;", -1);
+  for (gchar** it = params; it != NULL && *it != NULL; ++it) {
+    gchar* eq = strchr(*it, '=');
+    if (eq == NULL) {
+      continue;
+    }
+    *eq                = '\0';
+    const char* key    = *it;
+    const char* value  = eq + 1;
+
+    if (g_ascii_strcasecmp(key, "page") == 0) {
+      page = (int)MIN(INT_MAX, g_ascii_strtoll(value, NULL, 10));
+    } else if (g_ascii_strcasecmp(key, "highlight") == 0) {
+      g_auto(GStrv) nums = g_strsplit(value, ",", 4);
+      if (g_strv_length(nums) == 4) {
+        /* Adobe order: left, right, top, bottom (points, top-left origin). */
+        highlight.x1  = g_ascii_strtod(nums[0], NULL);
+        highlight.x2  = g_ascii_strtod(nums[1], NULL);
+        highlight.y1  = g_ascii_strtod(nums[2], NULL);
+        highlight.y2  = g_ascii_strtod(nums[3], NULL);
+        has_highlight = true;
+      }
+    }
+  }
+
+  if (page == 0 && has_highlight == false) {
+    /* The '#' was not an Adobe open-parameter fragment; keep it in the path. */
+    if (clean_path != NULL) {
+      *clean_path = g_strdup(arg);
+    }
+    return false;
+  }
+
+  if (clean_path != NULL) {
+    *clean_path = g_strndup(arg, hash - arg);
+  }
+  if (fragment != NULL) {
+    fragment->page          = page;
+    fragment->has_highlight = has_highlight;
+    fragment->highlight     = highlight;
+  }
+  return true;
 }

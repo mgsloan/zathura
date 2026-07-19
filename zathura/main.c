@@ -138,6 +138,8 @@ typedef struct {
   /* file argument exactly as given on the command line */
   const char* raw_file;
   int page_number;
+  bool has_highlight;            /* whether highlight carries a rectangle to highlight */
+  zathura_rectangle_t highlight; /* rectangle in page coordinates (top-left origin) */
   char** argv;
   zathura_t* zathura;
 } zathura_app_ctx_t;
@@ -191,7 +193,7 @@ static void cb_app_open(GApplication* UNUSED(app), GFile** files, gint n_files, 
     --page_number;
   }
   document_open_idle(ctx->zathura, path, ctx->password, page_number, ctx->mode, ctx->synctex_fwd, ctx->bookmark_name,
-                     ctx->search_string);
+                     ctx->search_string, ctx->has_highlight ? &ctx->highlight : NULL);
 }
 
 static void cb_app_shutdown(GApplication* UNUSED(app), gpointer data) {
@@ -412,6 +414,21 @@ GIRARA_VISIBLE int main(int argc, char* argv[]) {
     }
   }
 
+  /* An Adobe-style "file.pdf#page=N&highlight=left,right,top,bottom" argument
+   * carries the destination page and an optional rectangle to highlight in its
+   * URL fragment. Split it off so the path resolves and the page/highlight can
+   * be applied. */
+  g_autofree char* clean_file           = NULL;
+  zathura_pdf_open_fragment_t frag      = {0, false, {0, 0, 0, 0}};
+  if (file_idx != 0 && g_strcmp0(argv[file_idx], "-") != 0 &&
+      zathura_parse_pdf_open_fragment(argv[file_idx], &clean_file, &frag) == true) {
+    argv[file_idx] = clean_file;
+    /* An explicit -P on the command line takes precedence over the fragment. */
+    if (frag.page > 0 && page_number == ZATHURA_PAGE_NUMBER_UNSPECIFIED) {
+      page_number = frag.page;
+    }
+  }
+
 #ifndef WITH_SANDBOX
   /* If the requested document is already open in another instance, forward to
    * it and change its page instead of opening a second window for the same
@@ -424,7 +441,9 @@ GIRARA_VISIBLE int main(int argc, char* argv[]) {
     g_autofree gchar* real_path = file != NULL ? g_file_get_path(file) : NULL;
     if (real_path != NULL) {
       const int target_page = page_number > 0 ? page_number - 1 : -1;
-      if (zathura_dbus_goto_existing(real_path, target_page) == 1) {
+      /* A highlight needs a page to anchor to; forward it only when we have one. */
+      const zathura_rectangle_t* highlight = (frag.has_highlight && target_page >= 0) ? &frag.highlight : NULL;
+      if (zathura_dbus_goto_existing(real_path, target_page, highlight) == 1) {
         girara_debug("Document '%s' already open; forwarded to the running instance.", real_path);
         return 0;
       }
@@ -446,6 +465,8 @@ GIRARA_VISIBLE int main(int argc, char* argv[]) {
       .search_string  = search_string,
       .raw_file       = NULL,
       .page_number    = page_number,
+      .has_highlight  = frag.has_highlight,
+      .highlight      = frag.highlight,
       .argv           = argv,
       .zathura        = NULL,
   };
